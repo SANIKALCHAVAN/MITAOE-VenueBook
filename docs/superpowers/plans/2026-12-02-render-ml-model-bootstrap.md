@@ -57,7 +57,7 @@
 - Produces: `npm run render:build`, which trains deployment-safe artifacts and then invokes `vite build`.
 - Render service configuration: Build Command `npm ci && npm run render:build`; Start Command `npm start`.
 
-- [ ] **Step 1: Add** `scripts/train-render-models.js` calling the Render-safe trainer, reporting sample counts, and exiting non-zero on training errors.
-- [ ] **Step 2: Add** the `render:build` package script and document the exact Render dashboard commands, redeploy steps, and the low-confidence/rules-only behavior when private booking history is not supplied.
-- [ ] **Step 3: Run** `npm run render:build`; verify both model files are created and Vite completes.
-- [ ] **Step 4: Run** `npm test` and `git diff --check`; confirm all tests pass and no private workbook/history files are staged or tracked.
+- [x] **Step 1: Add** `scripts/train-render-models.js` calling the Render-safe trainer, reporting sample counts, and exiting non-zero on training errors.
+- [x] **Step 2: Add** the `render:build` package script and document the exact Render dashboard commands, redeploy steps, and the low-confidence/rules-only behavior when private booking history is not supplied.
+- [x] **Step 3: Run** `npm run render:build`; verify both model files are created and Vite completes.
+- [x] **Step 4: Run** `npm test` and `git diff --check`; confirm all tests pass and no private workbook/history files are staged or tracked.

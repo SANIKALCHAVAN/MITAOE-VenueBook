@@ -268,9 +268,34 @@ function approvalTrainingRow(row, roomCapacities, history) {
 }
 
 export function trainVenueRecommendationModel(datasetPath = VENUE_DATASET) {
-  const rows = readCsv(datasetPath).map(venueTrainingRow)
+  const sourceRows = readCsv(datasetPath);
+  const requiredColumns = [
+    "event_type",
+    "expected_attendees",
+    "required_facilities",
+    "venue_type",
+    "venue_capacity",
+    "available_facilities",
+    "facility_match_count",
+    "required_facility_count",
+    "facility_coverage",
+    "capacity_sufficient",
+    "capacity_ratio",
+    "suitability_label"
+  ];
+  const missingColumns = requiredColumns.filter((column) => !Object.hasOwn(sourceRows[0], column));
+  if (missingColumns.length) {
+    throw new Error(`Venue recommendation dataset is missing required columns: ${missingColumns.join(", ")}.`);
+  }
+  if (sourceRows.some((row) => !/^[01]$/.test(String(row.suitability_label).trim()))) {
+    throw new Error("Venue recommendation dataset suitability_label values must be 0 or 1.");
+  }
+
+  const rows = sourceRows.map(venueTrainingRow)
     .filter((row) => row.expected_attendees > 0 && row.venue_capacity > 0);
   if (rows.length < 20) throw new Error(`Venue recommendation training requires at least 20 usable examples; found ${rows.length}.`);
+  const classes = new Set(rows.map((row) => row.label));
+  if (classes.size < 2) throw new Error("Venue recommendation training requires both suitability classes (0 and 1).");
   const model = fitLogistic(
     rows,
     venueFeatureBuilder,

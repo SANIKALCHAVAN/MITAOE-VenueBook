@@ -14,6 +14,36 @@ const [{ app }, database, auth] = await Promise.all([
 const ml = await import("../server/ml.js");
 
 describe("Render ML bootstrap without private booking history", () => {
+  test("rejects recommendation datasets with invalid suitability labels", () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "venuebook-invalid-labels-"));
+    const datasetPath = path.join(tempDir, "invalid-labels.csv");
+    try {
+      const header = "event_type,expected_attendees,required_facilities,venue_type,venue_capacity,available_facilities,facility_match_count,required_facility_count,facility_coverage,capacity_sufficient,capacity_ratio,suitability_label";
+      const rows = Array.from({ length: 20 }, (_, index) =>
+        `Academic,20,Projector,Seminar Hall,100,Projector,1,1,1,1,5,${index === 0 ? "invalid" : index % 2}`
+      );
+      fs.writeFileSync(datasetPath, `${header}\n${rows.join("\n")}\n`);
+      assert.throws(() => ml.trainVenueRecommendationModel(datasetPath), /suitability_label/i);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  test("rejects recommendation datasets without both suitability classes", () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "venuebook-one-class-"));
+    const datasetPath = path.join(tempDir, "one-class.csv");
+    try {
+      const header = "event_type,expected_attendees,required_facilities,venue_type,venue_capacity,available_facilities,facility_match_count,required_facility_count,facility_coverage,capacity_sufficient,capacity_ratio,suitability_label";
+      const rows = Array.from({ length: 20 }, () =>
+        "Academic,20,Projector,Seminar Hall,100,Projector,1,1,1,1,5,0"
+      );
+      fs.writeFileSync(datasetPath, `${header}\n${rows.join("\n")}\n`);
+      assert.throws(() => ml.trainVenueRecommendationModel(datasetPath), /both suitability classes/i);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
   test("trains venue recommendations and keeps approval guidance rules-only without workbook CSVs", () => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "venuebook-render-ml-"));
     const modelDir = path.join(tempDir, "models");
