@@ -92,5 +92,7 @@ export const STUDENTS_LIST = [
   { sr_no: 71, prn: "202401070080", full_name: "KANSE YASH DATTATRAY", mobile: "9730015733", email: "202401070080@mitaoe.ac.in", batch: "A3" },
   { sr_no: 72, prn: "202401070081", full_name: "BURA OM CHANDRAKANT", mobile: "8999537465", email: "202401070081@mitaoe.ac.in", batch: "A3" },
   { sr_no: 73, prn: "202401070082", full_name: "CHAVAN SANIKA LAXMAN", mobile: "8767104401", email: "202401070082@mitaoe.ac.in", batch: "A3" },
-  { sr_no: 74, prn: "202401070083", full_name: "ARJUN RAJENDRA PATIL", mobile: "9021708939", email: "202401070083@mitaoe.ac.in", batch: "A3" }
+  { sr_no: 74, prn: "202401070083", full_name: "ARJUN RAJENDRA PATIL", mobile: "9021708939", email: "202401070083@mitaoe.ac.in", batch: "A3" },
+  { sr_no: 75, prn: "202401070084", full_name: "Sakshi Shankar Patil", mobile: "7775945570", email: "202401070084@mitaoe.ac.in", batch: "B1" }
+  
 ];
