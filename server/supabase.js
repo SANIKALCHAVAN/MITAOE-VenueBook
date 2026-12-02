@@ -447,6 +447,7 @@ export async function getBookingByIdSupabase(bookingId) {
       start_time: b.start_time,
       end_time: b.end_time,
       attendee_count: b.expected_attendees,
+      required_facilities: b.required_facilities || [],
       purpose: cleanPurpose,
       status: b.status,
       rejection_reason: b.rejection_reason,
@@ -565,6 +566,7 @@ export async function getBookingsSupabase({ userId, role, status, venue_id, date
       start_time: b.start_time,
       end_time: b.end_time,
       attendee_count: b.expected_attendees,
+      required_facilities: b.required_facilities || [],
       purpose: cleanPurpose,
       status: b.status,
       rejection_reason: b.rejection_reason,
@@ -589,7 +591,7 @@ export async function getBookingsSupabase({ userId, role, status, venue_id, date
 /**
  * Bookings: Create booking in Supabase with validation.
  */
-export async function createBookingSupabase({ requester_id, venue_id, event_name, event_type, start_date, end_date, event_date, start_time, end_time, attendee_count, purpose }) {
+export async function createBookingSupabase({ requester_id, venue_id, event_name, event_type, start_date, end_date, start_time, end_time, attendee_count, purpose, required_facilities = [] }) {
   const startDate = start_date || event_date;
   const endDate = end_date || startDate;
 
@@ -643,6 +645,7 @@ export async function createBookingSupabase({ requester_id, venue_id, event_name
     start_time,
     end_time,
     expected_attendees: attendees,
+    required_facilities,
     purpose: finalPurpose,
     status: "pending"
   };
@@ -663,6 +666,7 @@ export async function createBookingSupabase({ requester_id, venue_id, event_name
     start_date: data.event_date,
     end_date: endDate,
     attendee_count: data.expected_attendees,
+    required_facilities: data.required_facilities || [],
     purpose: purpose.trim()
   };
 }

@@ -152,7 +152,10 @@ The initial accounts provisioned in Supabase Auth and local storage:
 | `POST` | `/api/bookings` | Authenticated | Create booking request (starts as `pending`) |
 | `PUT` | `/api/bookings/:id/status` | Admin Only | Approve (with atomic lock) or Reject (with reason) |
 | `PUT` | `/api/bookings/:id/cancel` | Requester | Cancel own booking |
+| `POST` | `/api/ml/recommend-venues` | Student, Teacher, Admin | Rank venues by learned suitability, capacity, and facility coverage |
+| `POST` | `/api/ml/approval-probability` | Student, Teacher, Admin | Return a rules-first approval estimate with low-data warning |
 | `GET` | `/api/admin/stats` | Admin Only | Overview metrics & booking statistics |
+| `GET` | `/api/admin/ml-insights` | Admin Only | Workbook room demand and date-sorted approval trends |
 | `GET` | `/api/admin/users` | Admin Only | User directory |
 | `POST` | `/api/admin/users` | Admin Only | Provision new student/teacher/admin |
 | `GET` | `/api/admin/audit-logs` | Admin Only | Immutable security & decision logs |
@@ -165,9 +168,19 @@ The initial accounts provisioned in Supabase Auth and local storage:
 
 ```
 ├── data/
-│   └── venuebook.db               # Preserved SQLite database
+│   ├── venuebook.db               # SQLite booking database
+│   ├── booking_history.csv        # Clean history from the supplied workbook
+│   ├── approved_bookings.csv      # Clean approved-bookings worksheet
+│   ├── rooms.csv                  # Clean rooms-and-facilities worksheet
+│   ├── students.csv               # Clean roll-call worksheet (includes source placeholders)
+│   └── models/                    # Trained JSON model packages
+├── scripts/
+│   ├── prepare-data.js            # Extract and normalize all four workbook sheets
+│   ├── train-ml-models.js         # Train both in-process ML models
+│   └── seed-institutional-data.js # Seed official students and rooms
 ├── server/
 │   ├── app.js                     # Express application & REST API routes
+│   ├── ml.js                      # Training, prediction, and historical insights
 │   ├── auth.js                    # Local password verification & token utilities
 │   ├── db.js                      # Local SQLite data access queries
 │   ├── index.js                   # Node.js + Express production entry point
@@ -191,3 +204,47 @@ The initial accounts provisioned in Supabase Auth and local storage:
 ```
 
 # MITAOE-VenueBook
+
+## Workbook Data & ML Features
+
+The supplied source files are `MITAOE_Room_Booking_Report_2026-12-01.xlsx`,
+`venue_dataset.csv`, and `MITAOE_Venue_Recommendation_ML_.ipynb`. Prepare the clean CSVs and
+retrain both model packages from the project root:
+
+```bash
+npm run data:setup
+```
+
+This creates date-sorted CSVs under `data/` and JSON model packages under `data/models/`.
+The venue classifier trains on all 1,800 synthetic dataset rows and follows the notebook's
+preprocessing approach (standardized numeric features, one-hot event/venue categories, and
+binarized facility features). Regularized logistic regression keeps model training and serving
+inside the existing Express application without a separate Python service or runtime.
+
+The approval estimator uses a rules-first score based on capacity ratio, facility coverage,
+request lead time, and smoothed room approval history. A lightweight logistic model trains only on
+`APPROVED` and `REJECTED` workbook rows; `PENDING` rows are excluded. The supplied workbook has
+only three resolved decisions (two approved and one rejected), so rules remain primary, the learned
+estimate has very low influence, and responses are explicitly marked low confidence. This is a
+planning signal, never an approval decision.
+
+The existing booking modal sends debounced requests to both ML endpoints, displays the top three
+room matches and their capacity/facility reasons, and shows the approval estimate with its
+confidence caveat. Required facilities are saved with each booking in SQLite and Supabase. Existing
+admin filtering, approval/rejection, and Excel export remain in place; the added ML Insights tab
+summarizes the source workbook history and preserves chronological ordering.
+
+To load the official 74-student roster and six source rooms into local SQLite, prepare the data,
+set a strong default password for newly inserted student accounts, and run the idempotent seed:
+
+```powershell
+npm run data:setup
+$env:STUDENT_DEFAULT_PASSWORD = "replace-with-a-strong-password"
+npm run data:seed
+Remove-Item Env:\STUDENT_DEFAULT_PASSWORD
+```
+
+Existing student passwords are preserved. Three non-12-digit placeholder PRNs in the workbook are
+retained in `students.csv` for auditability but are not provisioned as login accounts. Newly
+provisioned students share the configured initial password and should change it after signing in.
+Existing local-only accounts and unrelated venue records are not deleted by the seed.

@@ -59,6 +59,7 @@ create table if not exists public.bookings (
   start_time time not null,
   end_time time not null,
   expected_attendees integer not null check (expected_attendees > 0),
+  required_facilities text[] not null default '{}',
   purpose text not null check (char_length(purpose) between 2 and 1000),
   status public.booking_status not null default 'pending',
   rejection_reason text,
@@ -495,4 +496,3 @@ create policy "booking_documents_admin_policy" on public.booking_documents
   for all to authenticated
   using (public.current_user_role() = 'admin')
   with check (public.current_user_role() = 'admin');
-

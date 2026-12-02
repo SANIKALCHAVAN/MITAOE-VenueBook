@@ -40,6 +40,8 @@ import {
   createUser,
   getAllStudents,
   getVenues as getVenuesSqlite,
+  getVenueById as getVenueByIdSqlite,
+  hasApprovedBookingConflict,
   createVenue as createVenueSqlite,
   updateVenue as updateVenueSqlite,
   getBookingById as getBookingByIdSqlite,
@@ -59,6 +61,7 @@ import { verifyJwt, verifyPassword, signJwt } from "./auth.js";
 import { generateApprovalPdf, DOCUMENTS_DIR, sanitizeFilename } from "./documentGenerator.js";
 import { generateVenueBookingExcel } from "./excelGenerator.js";
 import { STUDENTS_LIST, CLASS_COORDINATOR } from "./studentsData.js";
+import { estimateApprovalProbability, getHistoricalMLInsights, recommendVenues } from "./ml.js";
 
 export const app = express();
 
@@ -361,6 +364,97 @@ app.put("/api/venues/:id", authenticate, requireRole("admin"), async (req, res) 
 });
 
 // -------------------------------------------------------------
+// MACHINE-LEARNING ASSISTANCE
+// -------------------------------------------------------------
+app.post("/api/ml/recommend-venues", authenticate, requireRole("student", "teacher", "admin"), (req, res) => {
+  const { event_type: eventType, expected_attendees: attendees, required_facilities: facilities = [] } = req.body;
+  if (typeof eventType !== "string" || !eventType.trim()) {
+    return res.status(400).json({ error: "Event type is required for venue recommendations." });
+  }
+  if (!Number.isInteger(Number(attendees)) || Number(attendees) < 1) {
+    return res.status(400).json({ error: "Expected attendees must be a positive whole number." });
+  }
+  if (!Array.isArray(facilities) || facilities.some((facility) => typeof facility !== "string")) {
+    return res.status(400).json({ error: "Required facilities must be a list of facility names." });
+  }
+
+  try {
+    const recommendations = recommendVenues({
+      event_type: eventType.trim(),
+      expected_attendees: Number(attendees),
+      required_facilities: facilities
+    }, getVenuesSqlite());
+    res.json({ recommendations });
+  } catch (err) {
+    handleApiError(res, err, 500);
+  }
+});
+
+app.post("/api/ml/approval-probability", authenticate, requireRole("student", "teacher", "admin"), (req, res) => {
+  const { expected_attendees: attendees, event_date: eventDate } = req.body;
+  if (!Number.isInteger(Number(attendees)) || Number(attendees) < 1) {
+    return res.status(400).json({ error: "Expected attendees must be a positive whole number." });
+  }
+  const parsedEventDate = typeof eventDate === "string" ? new Date(`${eventDate}T00:00:00Z`) : null;
+  if (!parsedEventDate || !/^\d{4}-\d{2}-\d{2}$/.test(eventDate) ||
+      Number.isNaN(parsedEventDate.getTime()) || parsedEventDate.toISOString().slice(0, 10) !== eventDate) {
+    return res.status(400).json({ error: "Event date must be a valid ISO calendar date." });
+  }
+  if (req.body.required_facilities !== undefined &&
+      (!Array.isArray(req.body.required_facilities) || req.body.required_facilities.some((facility) => typeof facility !== "string"))) {
+    return res.status(400).json({ error: "Required facilities must be a list of facility names." });
+  }
+  const endDate = req.body.end_date || eventDate;
+  const parsedEndDate = new Date(`${endDate}T00:00:00Z`);
+  const timePattern = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+  const hasValidTimeRange = timePattern.test(req.body.start_time || "") &&
+    timePattern.test(req.body.end_time || "") &&
+    req.body.start_time < req.body.end_time;
+  if (req.body.end_date && (!/^\d{4}-\d{2}-\d{2}$/.test(endDate) ||
+      Number.isNaN(parsedEndDate.getTime()) || parsedEndDate.toISOString().slice(0, 10) !== endDate)) {
+    return res.status(400).json({ error: "End date must be a valid ISO calendar date." });
+  }
+  if (req.body.start_time && req.body.end_time && !hasValidTimeRange) {
+    return res.status(400).json({ error: "Start and end times must be valid and end after start." });
+  }
+
+  try {
+    const venue = req.body.venue_id
+      ? getVenueByIdSqlite(req.body.venue_id)
+      : null;
+    if (req.body.venue_id && !venue) return res.status(404).json({ error: "Selected venue was not found." });
+
+    const scheduleConflict = venue && hasValidTimeRange
+      ? hasApprovedBookingConflict({
+        venueId: venue.id,
+        startDate: eventDate,
+        endDate,
+        startTime: req.body.start_time,
+        endTime: req.body.end_time
+      })
+      : false;
+    const result = estimateApprovalProbability({
+      ...req.body,
+      expected_attendees: Number(attendees),
+      request_timestamp: new Date().toISOString(),
+      schedule_conflict: scheduleConflict,
+      batch: req.user.batch || ""
+    }, venue);
+    res.json(result);
+  } catch (err) {
+    handleApiError(res, err, 500);
+  }
+});
+
+app.get("/api/admin/ml-insights", authenticate, requireRole("admin"), (req, res) => {
+  try {
+    res.json({ insights: getHistoricalMLInsights() });
+  } catch (err) {
+    handleApiError(res, err, 500);
+  }
+});
+
+// -------------------------------------------------------------
 // BOOKING ENDPOINTS
 // -------------------------------------------------------------
 
@@ -393,6 +487,10 @@ app.get("/api/bookings", authenticate, async (req, res) => {
 
 app.post("/api/bookings", authenticate, async (req, res) => {
   try {
+    if (req.body.required_facilities !== undefined &&
+        (!Array.isArray(req.body.required_facilities) || req.body.required_facilities.some((facility) => typeof facility !== "string"))) {
+      return res.status(400).json({ error: "Required facilities must be a list of facility names." });
+    }
     const startDate = req.body.start_date || req.body.event_date;
     const endDate = req.body.end_date || startDate;
 
@@ -408,7 +506,8 @@ app.post("/api/bookings", authenticate, async (req, res) => {
       start_time: req.body.start_time,
       end_time: req.body.end_time,
       attendee_count: Number(req.body.attendee_count) || 1,
-      purpose: req.body.purpose
+      purpose: req.body.purpose,
+      required_facilities: req.body.required_facilities || []
     };
 
     if (await useSupabase()) {

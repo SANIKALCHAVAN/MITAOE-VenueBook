@@ -8,6 +8,10 @@
     "build": "vite build",
     "preview": "vite preview",
     "start": "node server/index.js",
+    "data:prepare": "node scripts/prepare-data.js",
+    "ml:train": "node scripts/train-ml-models.js",
+    "data:setup": "npm run data:prepare && npm run ml:train",
+    "data:seed": "node scripts/seed-institutional-data.js",
     "test": "node --test test/**/*.test.js"
   },
   "dependencies": {

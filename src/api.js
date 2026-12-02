@@ -193,6 +193,20 @@ export const api = {
     });
   },
 
+  async recommendVenues(recommendationInput) {
+    return request("/api/ml/recommend-venues", {
+      method: "POST",
+      body: JSON.stringify(recommendationInput)
+    });
+  },
+
+  async getApprovalProbability(bookingInput) {
+    return request("/api/ml/approval-probability", {
+      method: "POST",
+      body: JSON.stringify(bookingInput)
+    });
+  },
+
   async updateBookingStatus(bookingId, status, reason = "", adminRemark = "") {
     return request(`/api/bookings/${bookingId}/status`, {
       method: "PUT",
@@ -246,6 +260,10 @@ export const api = {
   // Admin Dashboard & Operations
   async getAdminStats() {
     return request("/api/admin/stats");
+  },
+
+  async getAdminInsights() {
+    return request("/api/admin/ml-insights");
   },
 
   async getAuditLogs(limit = 50) {

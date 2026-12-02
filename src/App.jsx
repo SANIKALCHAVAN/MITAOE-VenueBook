@@ -50,6 +50,10 @@ export default function App() {
   const [bookingStatusFilter, setBookingStatusFilter] = useState("all");
   const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(false);
+  const [mlLoading, setMlLoading] = useState(false);
+  const [mlError, setMlError] = useState("");
+  const [venueRecommendations, setVenueRecommendations] = useState([]);
+  const [approvalEstimate, setApprovalEstimate] = useState(null);
 
   // Modals & Panels
   const [rejectModalOpen, setRejectModalOpen] = useState(false);
@@ -65,6 +69,7 @@ export default function App() {
     full_name: "", role: "student", prn: "", email: "", department: "Computer Engineering", password: ""
   });
   const [adminUsers, setAdminUsers] = useState([]);
+  const [adminInsights, setAdminInsights] = useState(null);
   const [auditLogs, setAuditLogs] = useState([]);
   const [adminTab, setAdminTab] = useState("approvals"); // approvals | venues | students | users | logs
   const [notifOpen, setNotifOpen] = useState(false);
@@ -99,7 +104,8 @@ export default function App() {
     venue_id: "", event_name: "", event_type: "Academic",
     time_slot: "Morning (09:00 AM - 12:00 PM)",
     start_date: futureDate(1), end_date: futureDate(1), event_date: futureDate(1),
-    start_time: "09:00", end_time: "12:00", attendee_count: "30", purpose: ""
+    start_time: "09:00", end_time: "12:00", attendee_count: "30", purpose: "",
+    required_facilities: []
   });
 
   const isAdmin = user?.role === "admin";
@@ -107,6 +113,10 @@ export default function App() {
   const isStudent = user?.role === "student";
 
   const [systemStatus, setSystemStatus] = useState(null);
+  const facilityOptions = useMemo(() => [...new Set(
+    venues.flatMap((venue) => Array.isArray(venue.facilities) ? venue.facilities : [])
+  )].sort((a, b) => a.localeCompare(b)), [venues]);
+  const requiredFacilitiesKey = form.required_facilities.join("|");
 
   // Check existing session on load
   useEffect(() => {
@@ -135,6 +145,78 @@ export default function App() {
       loadNotifications();
     }
   }, [user]);
+
+  useEffect(() => {
+    if (!formOpen || !user) return undefined;
+    const attendees = Number(form.attendee_count);
+    if (!Number.isInteger(attendees) || attendees < 1 || !form.start_date) {
+      setVenueRecommendations([]);
+      setApprovalEstimate(null);
+      setMlError("");
+      setMlLoading(false);
+      return undefined;
+    }
+
+    let cancelled = false;
+    setMlLoading(true);
+    setMlError("");
+    setApprovalEstimate(null);
+    const timer = setTimeout(async () => {
+      try {
+        const recommendationResult = await api.recommendVenues({
+          event_type: form.event_type,
+          expected_attendees: attendees,
+          required_facilities: form.required_facilities
+        });
+        if (cancelled) return;
+        const recommendations = recommendationResult.recommendations || [];
+        setVenueRecommendations(recommendations);
+
+        const predictionVenueId = form.venue_id || recommendations[0]?.venue?.id;
+        if (!predictionVenueId) {
+          setApprovalEstimate(null);
+          return;
+        }
+        const probability = await api.getApprovalProbability({
+          venue_id: predictionVenueId,
+          event_type: form.event_type,
+          event_name: form.event_name,
+          event_date: form.start_date,
+          end_date: form.end_date,
+          time_slot: form.time_slot,
+          start_time: form.start_time,
+          end_time: form.end_time,
+          expected_attendees: attendees,
+          purpose: form.purpose,
+          required_facilities: form.required_facilities
+        });
+        if (!cancelled) setApprovalEstimate(probability);
+      } catch (error) {
+        if (!cancelled) {
+          setMlError(`Smart assistance is unavailable: ${error.message}`);
+          setApprovalEstimate(null);
+        }
+      } finally {
+        if (!cancelled) setMlLoading(false);
+      }
+    }, 350);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [
+    formOpen,
+    user,
+    form.event_type,
+    form.event_name,
+    form.attendee_count,
+    form.start_date,
+    form.time_slot,
+    form.purpose,
+    form.venue_id,
+    requiredFacilitiesKey
+  ]);
 
   async function loadData() {
     setLoading(true);
@@ -231,6 +313,9 @@ export default function App() {
       } else if (tab === "logs") {
         const lRes = await api.getAuditLogs(50);
         setAuditLogs(lRes.logs || []);
+      } else if (tab === "insights") {
+        const insightsRes = await api.getAdminInsights();
+        setAdminInsights(insightsRes.insights || null);
       }
     } catch (err) {
       setNotice(`Failed to load ${tab}: ${err.message}`);
@@ -375,7 +460,8 @@ export default function App() {
         start_time: form.start_time,
         end_time: form.end_time,
         attendee_count: attendees,
-        purpose: form.purpose.trim()
+        purpose: form.purpose.trim(),
+        required_facilities: form.required_facilities
       });
 
       setFormOpen(false);
@@ -384,7 +470,7 @@ export default function App() {
         time_slot: "Morning (09:00 AM - 12:00 PM)",
         start_date: futureDate(1), end_date: futureDate(1), event_date: futureDate(1),
         start_time: "09:00", end_time: "12:00",
-        attendee_count: "30", purpose: ""
+        attendee_count: "30", purpose: "", required_facilities: []
       });
       setNotice("Booking request submitted successfully! It is now pending administrator approval.");
       await loadData();
@@ -1569,6 +1655,15 @@ export default function App() {
                   <Users size={16} /> User Directory & Provisioning
                 </button>
                 <button
+                  className={`admin-subnav-btn ${adminTab === "insights" ? "active" : ""}`}
+                  onClick={() => {
+                    setAdminTab("insights");
+                    loadAdminExtras("insights");
+                  }}
+                >
+                  <Sparkles size={16} /> ML Insights
+                </button>
+                <button
                   className={`admin-subnav-btn ${adminTab === "logs" ? "active" : ""}`}
                   onClick={() => {
                     setAdminTab("logs");
@@ -1947,6 +2042,92 @@ export default function App() {
                       </tbody>
                     </table>
                   </div>
+                </div>
+              )}
+
+              {adminTab === "insights" && (
+                <div className="insights-stack">
+                  <div className="panel">
+                    <div className="panel-heading">
+                      <div>
+                        <h2>Booking history insights</h2>
+                        <p>Demand and approval patterns from the supplied MITAOE workbook.</p>
+                      </div>
+                      <button className="button button-secondary" onClick={() => loadAdminExtras("insights")}>
+                        <RefreshCw size={15} /> Refresh
+                      </button>
+                    </div>
+                    {adminInsights ? (
+                      <>
+                        <div className="insights-summary">
+                          <div><strong>{adminInsights.source_rows}</strong><span>Requests in source history</span></div>
+                          <div><strong>{adminInsights.approved}</strong><span>Approved</span></div>
+                          <div><strong>{adminInsights.rejected}</strong><span>Rejected</span></div>
+                          <div><strong>{adminInsights.pending}</strong><span>Pending</span></div>
+                          <div>
+                            <strong>{adminInsights.approval_rate === null ? "—" : `${Math.round(adminInsights.approval_rate * 100)}%`}</strong>
+                            <span>Resolved approval rate</span>
+                          </div>
+                        </div>
+                        {adminInsights.caveat && <p className="insights-caveat">{adminInsights.caveat}</p>}
+                      </>
+                    ) : (
+                      <p className="ml-assist-empty">Loading workbook history…</p>
+                    )}
+                  </div>
+
+                  {adminInsights && (
+                    <div className="insights-columns">
+                      <div className="panel">
+                        <div className="panel-heading">
+                          <div>
+                            <h2>Highest-demand rooms</h2>
+                            <p>Sorted by request count in the source workbook.</p>
+                          </div>
+                        </div>
+                        <div className="table-wrap">
+                          <table className="booking-table">
+                            <thead><tr><th>ROOM</th><th>REQUESTS</th><th>APPROVED</th></tr></thead>
+                            <tbody>
+                              {adminInsights.high_demand_rooms.map((room) => (
+                                <tr key={room.name}>
+                                  <td><strong>{room.name}</strong></td>
+                                  <td>{room.requests}</td>
+                                  <td>{room.approved}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+
+                      <div className="panel">
+                        <div className="panel-heading">
+                          <div>
+                            <h2>Approval trend</h2>
+                            <p>Requests grouped by submission month, oldest first.</p>
+                          </div>
+                        </div>
+                        <div className="table-wrap">
+                          <table className="booking-table">
+                            <thead><tr><th>MONTH</th><th>REQUESTS</th><th>APPROVED</th><th>REJECTED</th></tr></thead>
+                            <tbody>
+                              {adminInsights.approval_trends.length ? adminInsights.approval_trends.map((trend) => (
+                                <tr key={trend.month}>
+                                  <td>{new Date(`${trend.month}-01T00:00:00`).toLocaleDateString("en-IN", { month: "short", year: "numeric" })}</td>
+                                  <td>{trend.requests}</td>
+                                  <td>{trend.approved}</td>
+                                  <td>{trend.rejected}</td>
+                                </tr>
+                              )) : (
+                                <tr><td colSpan={4}>No dated requests in the workbook history.</td></tr>
+                              )}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -2436,6 +2617,98 @@ export default function App() {
                   />
                 </label>
               </div>
+
+              <fieldset className="facility-picker">
+                <legend>Required Facilities</legend>
+                <p>Select equipment or facilities this event needs.</p>
+                <div className="facility-options">
+                  {facilityOptions.map((facility) => (
+                    <label className="facility-option" key={facility}>
+                      <input
+                        type="checkbox"
+                        checked={form.required_facilities.includes(facility)}
+                        onChange={(e) => setForm((previous) => ({
+                          ...previous,
+                          required_facilities: e.target.checked
+                            ? [...previous.required_facilities, facility]
+                            : previous.required_facilities.filter((item) => item !== facility)
+                        }))}
+                      />
+                      <span>{facility}</span>
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+
+              <section className="ml-assist-panel" aria-live="polite">
+                <div className="ml-assist-heading">
+                  <div>
+                    <h3>Smart booking guidance</h3>
+                    <p>Recommendations use room fit; approval estimates are guidance, not a decision.</p>
+                  </div>
+                  {mlLoading && <LoaderCircle className="spin" size={18} aria-label="Updating estimates" />}
+                </div>
+
+                {mlError && <p className="ml-assist-error">{mlError}</p>}
+
+                {approvalEstimate && (
+                  <div className="approval-estimate">
+                    <div className="approval-estimate-summary">
+                      <div>
+                        <strong>{Math.round(approvalEstimate.probability * 100)}%</strong>
+                        <span>{approvalEstimate.label}</span>
+                      </div>
+                      <span className="estimate-confidence">
+                        {approvalEstimate.confidence} confidence · {approvalEstimate.training_records} resolved examples
+                      </span>
+                    </div>
+                    <div
+                      className="approval-meter"
+                      role="meter"
+                      aria-label="Estimated approval probability"
+                      aria-valuemin="0"
+                      aria-valuemax="100"
+                      aria-valuenow={Math.round(approvalEstimate.probability * 100)}
+                    >
+                      <span style={{ width: `${Math.round(approvalEstimate.probability * 100)}%` }} />
+                    </div>
+                    <ul className="estimate-factors">
+                      {approvalEstimate.top_factors.slice(0, 3).map((factor, index) => (
+                        <li className={`factor-${factor.impact}`} key={`${factor.detail}-${index}`}>{factor.detail}</li>
+                      ))}
+                    </ul>
+                    {approvalEstimate.training_warning && (
+                      <p className="estimate-caveat">{approvalEstimate.training_warning}</p>
+                    )}
+                  </div>
+                )}
+
+                <div className="recommendation-list">
+                  <div className="recommendation-list-heading">
+                    <strong>Recommended venues</strong>
+                    {venueRecommendations.length > 0 && <span>Ranked for this request</span>}
+                  </div>
+                  {venueRecommendations.map((item) => (
+                    <div className="recommendation-row" key={item.venue.id}>
+                      <div className="recommendation-score">{item.score}%</div>
+                      <div className="recommendation-copy">
+                        <strong>{item.venue.name}</strong>
+                        <span>{item.reasons.join(" ")}</span>
+                      </div>
+                      <button
+                        type="button"
+                        className="button button-secondary button-small"
+                        onClick={() => setForm((previous) => ({ ...previous, venue_id: item.venue.id }))}
+                      >
+                        {form.venue_id === item.venue.id ? "Selected" : "Choose"}
+                      </button>
+                    </div>
+                  ))}
+                  {!mlLoading && !mlError && !venueRecommendations.length && (
+                    <p className="ml-assist-empty">Add attendees and a date to see venue matches.</p>
+                  )}
+                </div>
+              </section>
 
               <div>
                 <label style={{ marginBottom: "6px", display: "block" }}>

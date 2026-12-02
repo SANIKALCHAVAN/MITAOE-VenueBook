@@ -63,6 +63,7 @@ export function initSchema() {
       end_time TEXT NOT NULL,
       attendee_count INTEGER NOT NULL CHECK(attendee_count > 0),
       purpose TEXT NOT NULL,
+      required_facilities TEXT NOT NULL DEFAULT '[]',
       status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'approved', 'rejected', 'cancelled')),
       rejection_reason TEXT,
       reviewed_by TEXT REFERENCES users(id),
@@ -124,6 +125,7 @@ export function initSchema() {
     "ALTER TABLE bookings ADD COLUMN end_date TEXT;",
     "ALTER TABLE bookings ADD COLUMN time_slot TEXT;",
     "ALTER TABLE bookings ADD COLUMN admin_remark TEXT;",
+    "ALTER TABLE bookings ADD COLUMN required_facilities TEXT NOT NULL DEFAULT '[]';",
     "ALTER TABLE venues ADD COLUMN images TEXT;",
     "ALTER TABLE users ADD COLUMN sr_no INTEGER;",
     "ALTER TABLE users ADD COLUMN batch TEXT;",
@@ -547,6 +549,20 @@ export function getVenueById(id) {
   };
 }
 
+export function hasApprovedBookingConflict({ venueId, startDate, endDate, startTime, endTime }) {
+  return Boolean(db.prepare(`
+    SELECT 1
+    FROM bookings
+    WHERE venue_id = ?
+      AND status = 'approved'
+      AND event_date <= ?
+      AND COALESCE(end_date, event_date) >= ?
+      AND start_time < ?
+      AND end_time > ?
+    LIMIT 1
+  `).get(venueId, endDate || startDate, startDate, endTime, startTime));
+}
+
 export function createVenue({ name, category, location, capacity, facilities = [], description = "", color = "lavender", images = [], is_active = 1 }) {
   const id = "v-" + crypto.randomUUID();
   const now = new Date().toISOString();
@@ -624,6 +640,7 @@ export function getBookingById(id) {
   return {
     ...row,
     facilities: row.venue_facilities ? (typeof row.venue_facilities === "string" ? JSON.parse(row.venue_facilities) : row.venue_facilities) : [],
+    required_facilities: row.required_facilities ? (typeof row.required_facilities === "string" ? JSON.parse(row.required_facilities) : row.required_facilities) : [],
     images: row.venue_images ? (typeof row.venue_images === "string" ? JSON.parse(row.venue_images) : row.venue_images) : [],
     start_date: row.event_date,
     end_date: row.end_date || row.event_date,
@@ -732,6 +749,7 @@ export function getBookings({ userId = null, role = null, status = null, venue_i
   return rows.map((r) => ({
     ...r,
     facilities: r.venue_facilities ? (typeof r.venue_facilities === "string" ? JSON.parse(r.venue_facilities) : r.venue_facilities) : [],
+    required_facilities: r.required_facilities ? (typeof r.required_facilities === "string" ? JSON.parse(r.required_facilities) : r.required_facilities) : [],
     images: r.venue_images ? (typeof r.venue_images === "string" ? JSON.parse(r.venue_images) : r.venue_images) : [],
     start_date: r.event_date,
     end_date: r.end_date || r.event_date,
@@ -749,7 +767,7 @@ export function getBookings({ userId = null, role = null, status = null, venue_i
   }));
 }
 
-export function createBooking({ requester_id, venue_id, event_name, event_type, start_date, end_date, event_date, time_slot = null, start_time, end_time, attendee_count, purpose }) {
+export function createBooking({ requester_id, venue_id, event_name, event_type, start_date, end_date, event_date, time_slot = null, start_time, end_time, attendee_count, purpose, required_facilities = [] }) {
   const venue = getVenueById(venue_id);
   if (!venue) throw new Error("Venue does not exist");
   if (!venue.is_active) throw new Error("Venue is currently inactive and cannot accept bookings");
@@ -824,9 +842,9 @@ export function createBooking({ requester_id, venue_id, event_name, event_type, 
   const nowIso = new Date().toISOString();
 
   db.prepare(`
-    INSERT INTO bookings (id, requester_id, venue_id, event_name, event_type, event_date, end_date, time_slot, start_time, end_time, attendee_count, purpose, status, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
-  `).run(id, requester_id, venue_id, (event_name || purpose || "Facility Booking").trim(), (event_type || "Academic").trim(), startDate, endDate, slotLabel, startTime, endTime, attendees, purpose.trim(), nowIso, nowIso);
+    INSERT INTO bookings (id, requester_id, venue_id, event_name, event_type, event_date, end_date, time_slot, start_time, end_time, attendee_count, purpose, required_facilities, status, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+  `).run(id, requester_id, venue_id, (event_name || purpose || "Facility Booking").trim(), (event_type || "Academic").trim(), startDate, endDate, slotLabel, startTime, endTime, attendees, purpose.trim(), JSON.stringify(Array.isArray(required_facilities) ? required_facilities : []), nowIso, nowIso);
 
   return getBookingById(id);
 }
