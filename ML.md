@@ -85,6 +85,17 @@ Run these commands from the project root in PowerShell or another terminal.
 
    For newly created student accounts, set `STUDENT_DEFAULT_PASSWORD` as documented in `README.md`. Existing student passwords are not overwritten.
 
+## Deploy on Render
+
+The generated model JSON files are ignored by Git, so Render must create them as part of the service build. In the Render Web Service settings, set:
+
+- **Build Command:** `npm ci && npm run render:build`
+- **Start Command:** `npm start`
+
+Save the settings and trigger **Manual Deploy → Deploy latest commit**. The build trains the venue recommendation model from the tracked `venue_dataset.csv`, then builds the frontend. A malformed or undersized recommendation dataset fails the build instead of deploying without recommendations.
+
+The Excel workbook and extracted booking-history CSVs are intentionally not committed because they include institutional/student data. If those CSVs are absent on Render, approval probability still works using the existing rules, but it reports **zero training records**, low confidence, and a rules-only method. Workbook-based admin ML insights return an explicit unavailable-history message and empty trends. Do not upload student data to the repository to remove these warnings; provide private deployment storage only if historical insights are required in production.
+
 ## API examples
 
 The ML endpoints require a valid authenticated session/token. The frontend calls them as part of the booking flow.

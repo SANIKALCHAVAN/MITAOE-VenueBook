@@ -1,6 +1,9 @@
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
 process.env.NODE_ENV = "test";
 const [{ app }, database, auth] = await Promise.all([
@@ -8,6 +11,59 @@ const [{ app }, database, auth] = await Promise.all([
   import("../server/db.js"),
   import("../server/auth.js")
 ]);
+const ml = await import("../server/ml.js");
+
+describe("Render ML bootstrap without private booking history", () => {
+  test("trains venue recommendations and keeps approval guidance rules-only without workbook CSVs", () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "venuebook-render-ml-"));
+    const modelDir = path.join(tempDir, "models");
+    const missingHistory = path.join(tempDir, "booking_history.csv");
+    const missingRooms = path.join(tempDir, "rooms.csv");
+    try {
+      const summary = ml.trainModels({
+        allowMissingApprovalHistory: true,
+        venueDatasetPath: path.resolve("venue_dataset.csv"),
+        historyPath: missingHistory,
+        roomsPath: missingRooms,
+        modelDir
+      });
+
+      const venueModel = JSON.parse(fs.readFileSync(path.join(modelDir, "venue_recommendation_model.json"), "utf8"));
+      const approvalModel = JSON.parse(fs.readFileSync(path.join(modelDir, "approval_probability_model.json"), "utf8"));
+      assert.equal(summary.recommendationExamples, 1800);
+      assert.equal(venueModel.sampleCount, 1800);
+      assert.equal(approvalModel.sampleCount, 0);
+      assert.deepEqual(approvalModel.classCounts, { approved: 0, rejected: 0 });
+      assert.equal(approvalModel.trained, false);
+      assert.match(approvalModel.warning, /rules only/i);
+
+      const estimate = ml.estimateApprovalProbability({
+        expected_attendees: 20,
+        event_date: "2030-01-01",
+        time_slot: "Morning",
+        required_facilities: []
+      }, { name: "Test Room", capacity: 100, facilities: [] }, undefined, {
+        modelPath: path.join(modelDir, "approval_probability_model.json"),
+        historyPath: missingHistory
+      });
+      assert.ok(estimate.probability >= 0 && estimate.probability <= 1);
+      assert.equal(estimate.training_records, 0);
+      assert.equal(estimate.confidence, "low");
+      assert.equal(estimate.method, "rules-primary");
+      assert.equal(estimate.history_available, false);
+
+      const insights = ml.getHistoricalMLInsights({ historyPath: missingHistory, roomsPath: missingRooms });
+      assert.equal(insights.history_available, false);
+      assert.equal(insights.rooms_available, false);
+      assert.equal(insights.source_rows, 0);
+      assert.deepEqual(insights.high_demand_rooms, []);
+      assert.deepEqual(insights.approval_trends, []);
+      assert.match(insights.caveat, /unavailable/i);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+});
 
 describe("ML assistance endpoints", () => {
   let server;
@@ -17,6 +73,7 @@ describe("ML assistance endpoints", () => {
   let studentUser;
 
   before(async () => {
+    ml.trainModels({ allowMissingApprovalHistory: true });
     server = http.createServer(app);
     await new Promise((resolve) => {
       server.listen(0, "127.0.0.1", () => {
@@ -93,11 +150,13 @@ describe("ML assistance endpoints", () => {
 
     assert.equal(result.status, 200);
     assert.ok(result.data.probability >= 0 && result.data.probability <= 1);
-    assert.equal(result.data.training_records, 3);
+    const hasWorkbookHistory = fs.existsSync(path.resolve("data/booking_history.csv"));
+    assert.equal(result.data.history_available, hasWorkbookHistory);
+    assert.equal(result.data.training_records, hasWorkbookHistory ? 3 : 0);
     assert.equal(result.data.confidence, "low");
-    assert.equal(result.data.method, "rules-primary, logistic-regression-secondary");
+    assert.equal(result.data.method, hasWorkbookHistory ? "rules-primary, logistic-regression-secondary" : "rules-primary");
     assert.ok(result.data.top_factors.length > 0);
-    assert.match(result.data.training_warning, /small historical sample/i);
+    assert.match(result.data.training_warning, hasWorkbookHistory ? /small historical sample/i : /unavailable/i);
   });
 
   test("approved schedule conflicts override the estimated approval probability", async () => {
@@ -150,13 +209,23 @@ describe("ML assistance endpoints", () => {
     });
     const result = await adminRequest.json();
     assert.equal(adminRequest.status, 200);
-    assert.equal(result.insights.source_rows, 5);
-    assert.equal(result.insights.resolved_examples, 3);
-    assert.ok(result.insights.high_demand_rooms.length > 0);
-    assert.deepEqual(
-      result.insights.approval_trends.map((trend) => trend.month),
-      [...result.insights.approval_trends.map((trend) => trend.month)].sort()
-    );
+    const hasWorkbookHistory = fs.existsSync(path.resolve("data/booking_history.csv"));
+    assert.equal(result.insights.history_available, hasWorkbookHistory);
+    if (hasWorkbookHistory) {
+      assert.equal(result.insights.source_rows, 5);
+      assert.equal(result.insights.resolved_examples, 3);
+      assert.ok(result.insights.high_demand_rooms.length > 0);
+      assert.deepEqual(
+        result.insights.approval_trends.map((trend) => trend.month),
+        [...result.insights.approval_trends.map((trend) => trend.month)].sort()
+      );
+    } else {
+      assert.equal(result.insights.source_rows, 0);
+      assert.equal(result.insights.resolved_examples, 0);
+      assert.deepEqual(result.insights.high_demand_rooms, []);
+      assert.deepEqual(result.insights.approval_trends, []);
+      assert.match(result.insights.caveat, /unavailable/i);
+    }
   });
 
   test("invalid ML request values receive explicit client errors", async () => {
