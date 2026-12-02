@@ -268,9 +268,34 @@ function approvalTrainingRow(row, roomCapacities, history) {
 }
 
 export function trainVenueRecommendationModel(datasetPath = VENUE_DATASET) {
-  const rows = readCsv(datasetPath).map(venueTrainingRow)
+  const sourceRows = readCsv(datasetPath);
+  const requiredColumns = [
+    "event_type",
+    "expected_attendees",
+    "required_facilities",
+    "venue_type",
+    "venue_capacity",
+    "available_facilities",
+    "facility_match_count",
+    "required_facility_count",
+    "facility_coverage",
+    "capacity_sufficient",
+    "capacity_ratio",
+    "suitability_label"
+  ];
+  const missingColumns = requiredColumns.filter((column) => !Object.hasOwn(sourceRows[0], column));
+  if (missingColumns.length) {
+    throw new Error(`Venue recommendation dataset is missing required columns: ${missingColumns.join(", ")}.`);
+  }
+  if (sourceRows.some((row) => !/^[01]$/.test(String(row.suitability_label).trim()))) {
+    throw new Error("Venue recommendation dataset suitability_label values must be 0 or 1.");
+  }
+
+  const rows = sourceRows.map(venueTrainingRow)
     .filter((row) => row.expected_attendees > 0 && row.venue_capacity > 0);
   if (rows.length < 20) throw new Error(`Venue recommendation training requires at least 20 usable examples; found ${rows.length}.`);
+  const classes = new Set(rows.map((row) => row.label));
+  if (classes.size < 2) throw new Error("Venue recommendation training requires both suitability classes (0 and 1).");
   const model = fitLogistic(
     rows,
     venueFeatureBuilder,
@@ -319,12 +344,27 @@ export function trainApprovalProbabilityModel(historyPath = path.join(DATA_DIR, 
   };
 }
 
-export function trainModels() {
-  fs.mkdirSync(MODEL_DIR, { recursive: true });
-  const venueModel = trainVenueRecommendationModel();
-  const approvalModel = trainApprovalProbabilityModel();
-  fs.writeFileSync(VENUE_MODEL, `${JSON.stringify(venueModel, null, 2)}\n`, "utf8");
-  fs.writeFileSync(APPROVAL_MODEL, `${JSON.stringify(approvalModel, null, 2)}\n`, "utf8");
+export function trainModels({
+  allowMissingApprovalHistory = false,
+  venueDatasetPath = VENUE_DATASET,
+  historyPath = path.join(DATA_DIR, "booking_history.csv"),
+  roomsPath = path.join(DATA_DIR, "rooms.csv"),
+  modelDir = MODEL_DIR
+} = {}) {
+  fs.mkdirSync(modelDir, { recursive: true });
+  const venueModel = trainVenueRecommendationModel(venueDatasetPath);
+  const approvalModel = allowMissingApprovalHistory && !fs.existsSync(historyPath)
+    ? {
+      algorithm: "rules-only",
+      sampleCount: 0,
+      classCounts: { approved: 0, rejected: 0 },
+      trained: false,
+      warning: "Workbook booking history is unavailable; approval estimates use rules only.",
+      model: null
+    }
+    : trainApprovalProbabilityModel(historyPath, roomsPath);
+  fs.writeFileSync(path.join(modelDir, "venue_recommendation_model.json"), `${JSON.stringify(venueModel, null, 2)}\n`, "utf8");
+  fs.writeFileSync(path.join(modelDir, "approval_probability_model.json"), `${JSON.stringify(approvalModel, null, 2)}\n`, "utf8");
   return {
     recommendationExamples: venueModel.sampleCount,
     recommendationClasses: venueModel.classCounts,
@@ -417,8 +457,13 @@ function daysBetween(requestTimestamp, eventDate) {
   return Math.max(-30, Math.min(365, Math.floor((end - start) / 86400000)));
 }
 
-export function estimateApprovalProbability(input, venue, history = readCsv(path.join(DATA_DIR, "booking_history.csv"))) {
-  const modelPackage = loadModel(APPROVAL_MODEL);
+export function estimateApprovalProbability(input, venue, history, {
+  modelPath = APPROVAL_MODEL,
+  historyPath = path.join(DATA_DIR, "booking_history.csv")
+} = {}) {
+  const modelPackage = loadModel(modelPath);
+  const historyAvailable = history !== undefined || fs.existsSync(historyPath);
+  const requestHistory = history ?? (historyAvailable ? readCsv(historyPath) : []);
   const model = modelPackage.model;
   const attendees = number(input.expected_attendees);
   const capacity = number(venue?.capacity);
@@ -427,7 +472,7 @@ export function estimateApprovalProbability(input, venue, history = readCsv(path
   const matchedCount = requiredFacilities.filter((facility) => facilitiesMatch([facility], availableFacilities)).length;
   const facilityScore = requiredFacilities.length ? matchedCount / requiredFacilities.length : 1;
   const dayCount = daysBetween(input.request_timestamp, input.event_date);
-  const roomHistory = roomHistoryStats(history, venue?.name || input.room_name || "");
+  const roomHistory = roomHistoryStats(requestHistory, venue?.name || input.room_name || "");
   const slot = normalizeText(input.time_slot);
   const featureRow = {
     capacity_ratio: capacity ? attendees / capacity : 0,
@@ -525,14 +570,20 @@ export function estimateApprovalProbability(input, venue, history = readCsv(path
     model_probability: Number(modelProbability.toFixed(4)),
     model_weight: Number(modelWeight.toFixed(3)),
     schedule_conflict: Boolean(input.schedule_conflict),
+    history_available: historyAvailable,
     training_records: modelPackage.sampleCount,
-    training_warning: modelPackage.warning || ""
+    training_warning: modelPackage.warning || (historyAvailable ? "" : "Workbook booking history is unavailable; approval estimates use rules only.")
   };
 }
 
-export function getHistoricalMLInsights() {
-  const history = readCsv(path.join(DATA_DIR, "booking_history.csv"));
-  const rooms = readCsv(path.join(DATA_DIR, "rooms.csv"));
+export function getHistoricalMLInsights({
+  historyPath = path.join(DATA_DIR, "booking_history.csv"),
+  roomsPath = path.join(DATA_DIR, "rooms.csv")
+} = {}) {
+  const historyAvailable = fs.existsSync(historyPath);
+  const roomsAvailable = fs.existsSync(roomsPath);
+  const history = historyAvailable ? readCsv(historyPath) : [];
+  const rooms = roomsAvailable ? readCsv(roomsPath) : [];
   const counts = { approved: 0, rejected: 0, pending: 0 };
   const monthly = new Map();
 
@@ -550,6 +601,8 @@ export function getHistoricalMLInsights() {
   const resolved = counts.approved + counts.rejected;
   return {
     source: "Workbook booking history",
+    history_available: historyAvailable,
+    rooms_available: roomsAvailable,
     source_rows: history.length,
     approved: counts.approved,
     rejected: counts.rejected,
@@ -562,6 +615,12 @@ export function getHistoricalMLInsights() {
       approved: number(room.approved_bookings)
     })).sort((a, b) => b.requests - a.requests || a.name.localeCompare(b.name)),
     approval_trends: [...monthly.values()].sort((a, b) => a.month.localeCompare(b.month)),
-    caveat: resolved < 20 ? "Trend percentages are descriptive only; the workbook contains fewer than 20 resolved decisions." : ""
+    caveat: !historyAvailable
+      ? "Workbook booking history is unavailable; historical insights are not shown."
+      : !roomsAvailable
+        ? "Room history is unavailable; venue demand totals are not shown."
+        : resolved < 20
+          ? "Trend percentages are descriptive only; the workbook contains fewer than 20 resolved decisions."
+          : ""
   };
 }

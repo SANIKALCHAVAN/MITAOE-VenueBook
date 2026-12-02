@@ -102,6 +102,15 @@ npm run build
 npm run start
 ```
 
+### Deploy on Render
+
+For the Render Web Service, configure:
+
+- **Build Command:** `npm ci && npm run render:build`
+- **Start Command:** `npm start`
+
+The Render build trains the venue recommendation model from the tracked synthetic dataset before building the frontend. The workbook-derived booking history and student roster are not committed. Without privately provisioned history on Render, approval estimates use rules only and are marked low-confidence; workbook-based admin ML insights show that the history is unavailable.
+
 ### Run Automated Test Suite
 
 ```bash
