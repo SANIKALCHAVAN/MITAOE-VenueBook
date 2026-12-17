@@ -408,7 +408,12 @@ export function recommendVenues({ event_type: eventType, expected_attendees: raw
   const requiredFacilities = splitFacilities(rawFacilities);
   const model = loadModel(VENUE_MODEL);
 
-  return venues.filter((venue) => venue.is_active !== false).map((venue) => {
+  return venues
+  .filter((venue) =>
+    venue.is_active !== false &&
+    Number(venue.capacity) >= attendees
+  )
+  .map((venue) => {
     const { featureRow, matches, capacity, coverage } = buildVenueFeature(eventType, attendees, venue, requiredFacilities);
     const modelScore = predictLogistic(model, featureRow, venueFeatureBuilder);
     const capacityScore = capacity >= attendees ? 1 : attendees > 0 ? Math.max(0, capacity / attendees) : 0;
