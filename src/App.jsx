@@ -146,8 +146,18 @@ export default function App() {
     }
   }, [user]);
 
+  // Show recommendations only before a venue is selected. Once the user
+  // chooses a room, clear the suggestions so they cannot be mistaken for
+  // recommendations for the already-selected room.
   useEffect(() => {
-    if (!formOpen || !user) return undefined;
+    if (!formOpen || !user || form.venue_id) {
+      setVenueRecommendations([]);
+      setApprovalEstimate(null);
+      setMlError("");
+      setMlLoading(false);
+      return undefined;
+    }
+
     const attendees = Number(form.attendee_count);
     if (!Number.isInteger(attendees) || attendees < 1 || !form.start_date) {
       setVenueRecommendations([]);
@@ -169,31 +179,33 @@ export default function App() {
           required_facilities: form.required_facilities
         });
         if (cancelled) return;
-        const recommendations = recommendationResult.recommendations || [];
-        setVenueRecommendations(recommendations);
 
-        const predictionVenueId = form.venue_id || recommendations[0]?.venue?.id;
-        if (!predictionVenueId) {
-          setApprovalEstimate(null);
-          return;
-        }
-        const probability = await api.getApprovalProbability({
-          venue_id: predictionVenueId,
-          event_type: form.event_type,
-          event_name: form.event_name,
-          event_date: form.start_date,
-          end_date: form.end_date,
-          time_slot: form.time_slot,
-          start_time: form.start_time,
-          end_time: form.end_time,
-          expected_attendees: attendees,
-          purpose: form.purpose,
-          required_facilities: form.required_facilities
-        });
-        if (!cancelled) setApprovalEstimate(probability);
+        // Re-check every result against the current venue directory. This
+        // prevents inactive rooms, undersized rooms, and rooms missing a
+        // requested facility from appearing due to stale/incorrect ML output.
+        const requiredFacilities = form.required_facilities.map((value) => String(value).toLowerCase());
+        const recommendations = (recommendationResult.recommendations || [])
+          .map((item) => {
+            const actualVenue = venues.find(
+              (venue) => String(venue.id) === String(item.venue?.id)
+            );
+            return actualVenue ? { ...item, venue: actualVenue } : null;
+          })
+          .filter((item) => {
+            if (!item || !item.venue.is_active) return false;
+            if (Number(item.venue.capacity) < attendees) return false;
+
+            const availableFacilities = (Array.isArray(item.venue.facilities) ? item.venue.facilities : [])
+              .map((value) => String(value).toLowerCase());
+            return requiredFacilities.every((facility) => availableFacilities.includes(facility));
+          });
+
+        setVenueRecommendations(recommendations);
+        setApprovalEstimate(null);
       } catch (error) {
         if (!cancelled) {
-          setMlError(`Smart assistance is unavailable: ${error.message}`);
+          setMlError(`Venue recommendations are unavailable: ${error.message}`);
+          setVenueRecommendations([]);
           setApprovalEstimate(null);
         }
       } finally {
@@ -208,14 +220,12 @@ export default function App() {
   }, [
     formOpen,
     user,
+    form.venue_id,
     form.event_type,
-    form.event_name,
     form.attendee_count,
     form.start_date,
-    form.time_slot,
-    form.purpose,
-    form.venue_id,
-    requiredFacilitiesKey
+    requiredFacilitiesKey,
+    venues
   ]);
 
   async function loadData() {
@@ -2683,7 +2693,7 @@ export default function App() {
                   </div>
                 )}
 
-                <div className="recommendation-list">
+                {!form.venue_id && <div className="recommendation-list">
                   <div className="recommendation-list-heading">
                     <strong>Recommended venues</strong>
                     {venueRecommendations.length > 0 && <span>Ranked for this request</span>}
@@ -2707,7 +2717,7 @@ export default function App() {
                   {!mlLoading && !mlError && !venueRecommendations.length && (
                     <p className="ml-assist-empty">Add attendees and a date to see venue matches.</p>
                   )}
-                </div>
+                </div>}
               </section>
 
               <div>
